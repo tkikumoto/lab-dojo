@@ -32,6 +32,10 @@ OLD_LABS=/var/lib/containerlab-mcp/labs
 CURRENT_LABS="$(head -n 1 "$LABS_DIR_FILE" 2>/dev/null || true)"
 [[ -n $CURRENT_LABS || -z $(ls -A "$OLD_LABS" 2>/dev/null) ]] || CURRENT_LABS=$OLD_LABS
 LABS_DIR="$(realpath -m -- "${1:-${CURRENT_LABS:-$HOME/labs}}")"
+# The recorded folder may be reached through a symlink (/home/a -> /home/b).
+# The same folder under another name is not a move: keep the recorded name,
+# which deployed labs' files and container labels already use.
+[[ -z $CURRENT_LABS || $LABS_DIR != "$(realpath -m -- "$CURRENT_LABS")" ]] || LABS_DIR=$CURRENT_LABS
 [[ $LABS_DIR =~ $LABS_DIR_RE ]] || fail "The lab folder must be an absolute path of letters, digits, '.', '_' and '-' (no hidden folders): $LABS_DIR"
 shopt -s nullglob
 MOVE_LABS=()
