@@ -7,7 +7,7 @@ import {
   renderStartupConfig, ROUTING_MODES, TEMPLATES, toEth,
 } from "./topology.mjs";
 import {
-  getBgpNeighborDetail, getBgpRoutes, getBgpSummary, getInterfaces, getOspfInterfaces, getOspfNeighbors, getRoutes,
+  getBgpNeighborDetail, getBgpRoutes, getBgpSummary, getHostInterfaces, getInterfaces, getOspfInterfaces, getOspfNeighbors, getRoutes,
   parsePing, parseTraceroute, showText,
 } from "./drivers.mjs";
 import { collectSnapshot, evaluateHealth, formatChecklist, summariseSnapshot } from "./health.mjs";
@@ -17,6 +17,9 @@ import {
 } from "./exercises.mjs";
 import { checkLabName, emptyState, inspectLab, loadState, loadTopology, saveState, sleep } from "./lab.mjs";
 import { checkSetup } from "./setup.mjs";
+import {
+  drawbridgeUrl, drawLab, ensureWeb, forgetDrawing, forgetTasks, loadDrawing, normaliseTasks, resumeWeb, saveTasks,
+} from "./drawing.mjs";
 
 const server = new McpServer(
   { name: "lab-dojo", version: "0.2.0" },
@@ -31,6 +34,8 @@ const server = new McpServer(
       "Ask for explicit confirmation before destroy_topology. You reach router CLIs only through these tools; shell access is not available to you by design. On host nodes, host_command runs allowlisted ip and ethtool commands (addresses, routes, bonds/LACP, VLAN subinterfaces, link state).",
       "FRR nodes create the Linux devices their configuration implies within a few seconds: a macvlan per `vrrp <vrid> ip|ipv6 <address>` line, 802.1Q subinterfaces named `<parent>.<vid>`, and `loopback<N>`/`dummy<N>` interfaces. So VRRP, router-on-a-stick and extra loopbacks need only FRR configuration. A link-local IPv6 VRRP address is not installed; use a global one. MPLS/LDP and GRE need kernel support the lab host may lack (an OrbStack VM has neither); say so if a lab using them fails.",
       "Whenever a lab is deployed, show the user the `access` section of the result as a table: every node's management IP, its cli command, and each link interface with the neighbour interface it connects to. list_nodes returns the same details later.",
+      "When the user asks to see, draw or diagram a lab, call draw_topology and give them the page link it returns; draw again after the lab is deployed, destroyed or rebuilt. It sends the lab's node and port names to the Drawbridge service, so call it only when a drawing is asked for.",
+      "When you give the learner a multi-step plan or action items for a lab, also publish them with set_action_items so they appear on the lab page with tick boxes; keep tutor_only out of them.",
     ].join(" "),
   },
 );
@@ -38,6 +43,8 @@ const server = new McpServer(
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false };
 const CHANGES_LAB = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+// Reaches a service outside the lab host.
+const CALLS_OUT = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
 
 const lab = z.string().describe("Lab name, e.g. 'lab1'. See list_labs.");
 const nodeName = z.string().describe("Node name, e.g. 'r1'. See list_nodes.");
@@ -151,6 +158,7 @@ tool(
       if (!args.replace) throw new Error(`lab ${topology.name} already exists. Pass replace: true (after destroy_topology if it is deployed).`);
       if (existing.running_containers > 0) throw new Error(`lab ${topology.name} is deployed. Destroy it first.`);
       await remote("delete-lab", [topology.name]);
+      forgetDrawing(topology.name);
     }
     await remote("create-lab", [topology.name], { input: helperSpec(topology) });
     try {
@@ -198,6 +206,7 @@ tool(
     await remote("destroy", [labName], { timeout: 300_000 });
     if (del) {
       await remote("delete-lab", [labName]);
+      forgetDrawing(labName);
       return json({ destroyed: labName, definition_deleted: true });
     }
     await saveState(labName, emptyState()).catch(() => {});
@@ -228,6 +237,91 @@ tool("list_nodes", "List a lab's nodes with container state, management IP, CLI 
       interfaces: linkInterfaces(topology, n).map((i) => `${i.interface}${i.ip ? ` ${i.ip}` : ""} -> ${i.peer} ${i.peer_interface}`),
     })));
   });
+
+tool(
+  "draw_topology",
+  [
+    "Draw a lab as a network diagram and return the link of a web page that shows it: the drawing, each node's state, management IP and CLI command, the cabling, and every interface's IP addresses as read from the running routers. Give the user the `page` link.",
+    `The drawing is made by the Drawbridge service (${drawbridgeUrl}): this sends the lab's node names, node kinds and port names there. Nothing else leaves this machine (addresses stay on the page), and nothing an exercise broke is shown: while an exercise or injected fault is active, the page shows the addresses the lab was built with instead of reading the routers.`,
+    "The page is served by a small web server lab-dojo runs on this machine (LAB_DOJO_WEB_HOST and LAB_DOJO_WEB_PORT; this machine only unless the user set a host). It shows the lab as of this call and reloads itself when you draw again, so call this again after the lab is deployed, destroyed or rebuilt.",
+  ].join(" "),
+  { lab },
+  CALLS_OUT,
+  async ({ lab: labName }) => {
+    const { topology } = await context(labName);
+    const status = await inspectLab(labName);
+    return json(await drawLab(topology, status, await readAddresses(labName, topology, status)));
+  },
+);
+
+const taskText = z.string().max(1000);
+tool(
+  "set_action_items",
+  [
+    "Put the learner's action items for a lab on its drawing page (the Action items tab), as numbered phases of steps they can tick off. Ticks are kept in the learner's browser.",
+    "Use it whenever you give the learner a multi-step plan for a lab, with the same wording you show in chat, and again when the plan changes (it replaces the previous items; clear: true removes them).",
+    "Text may use `code` and **bold**. Never put configuration answers or anything under tutor_only here unless the learner asked for them. The page needs a drawing: call draw_topology first if the lab has none.",
+  ].join(" "),
+  {
+    lab,
+    title: z.string().max(200).optional().describe("Heading, e.g. 'Exercise: fix the OSPF adjacency'."),
+    brief: z.array(taskText).max(20).optional().describe("The task or change request, one line per item."),
+    first_phase: z.union([z.literal(0), z.literal(1)]).optional().describe("Number of the first phase (0 when it is a baseline phase). Default 1."),
+    phases: z.array(z.object({
+      title: z.string().max(200),
+      goal: taskText.optional().describe("One sentence: what this phase achieves."),
+      steps: z.array(z.object({
+        text: taskText,
+        details: z.array(taskText).max(12).optional().describe("Sub-points of the step."),
+        checks: z.array(taskText).max(12).optional().describe("How to tell this step worked."),
+      })).min(1).max(30),
+      checks: z.array(taskText).max(12).optional().describe("How to tell the whole phase worked."),
+    })).min(1).max(20).optional(),
+    notes: z.array(taskText).max(12).optional().describe("Tips shown after the phases."),
+    clear: z.boolean().optional().describe("Remove the lab's action items instead."),
+  },
+  CHANGES_LAB,
+  async ({ lab: labName, clear, ...items }) => {
+    const { topology } = await context(labName);
+    if (clear) {
+      forgetTasks(topology.name);
+      return json({ lab: topology.name, cleared: true });
+    }
+    if (!items.phases) throw new Error("give phases, or clear: true");
+    const tasks = normaliseTasks(topology.name, items);
+    saveTasks(tasks);
+    const web = await ensureWeb();
+    const steps = tasks.phases.reduce((sum, p) => sum + p.steps.length, 0);
+    return json({
+      lab: topology.name,
+      page: `${web.url}/${topology.name}#tasks`,
+      phases: tasks.phases.length,
+      steps,
+      ...(loadDrawing(topology.name) ? {} : { note: "This lab has no drawing yet, so the page does not exist: call draw_topology." }),
+      show_user: "Give the user the `page` link. An open page reloads by itself.",
+    });
+  },
+);
+
+/**
+ * The page's interface addresses, read from each running node. Not while an exercise or an
+ * injected fault is active: a wrong address on the page would give the fault away.
+ */
+async function readAddresses(labName, topology, status) {
+  const state = await loadState(labName);
+  if (state.exercise?.status === "active" || state.faults.length) {
+    return { held_back: "an exercise or injected fault is active on this lab" };
+  }
+  const up = topology.nodes.filter((n) => status[n.name]?.state === "running");
+  const read = await Promise.all(up.map(async (n) => {
+    try {
+      return [n.name, await (isRouter(n) ? getInterfaces(labName, n) : getHostInterfaces(labName, n))];
+    } catch {
+      return null; // This node falls back to the addresses it was built with.
+    }
+  }));
+  return { nodes: Object.fromEntries(read.filter(Boolean)) };
+}
 
 // ==================================================== Layer 2: device interaction
 
@@ -733,4 +827,5 @@ server.registerPrompt(
   }),
 );
 
+resumeWeb();
 await server.connect(new StdioServerTransport());

@@ -13,6 +13,8 @@ Details behind the [README](../README.md): the tools, how labs are built, and ho
 | | `destroy_topology` | Remove containers; optionally delete the definition (confirm first) |
 | | `get_topology` | Design view: addressing, links, BGP sessions, node state |
 | | `list_nodes` | Container state, management IP, CLI command, loopback, and each link interface with the neighbour interface it faces |
+| | `draw_topology` | Draw the lab with Drawbridge and return the link of a local web page that shows it (see [Lab drawings](#lab-drawings)) |
+| | `set_action_items` | Put the learner's action items on the lab page as numbered phases with tick boxes, or clear them |
 | 2 Device | `exec_cli` | Read-only `show` on one node or `all`, optional JSON, regex `include` filter |
 | | `configure_device` | Apply config lines (guarded); returns device output + diff vs startup |
 | | `host_command` | On a host node: allowlisted `ip` and `ethtool` commands (addresses, routes, bonds/LACP, VLAN subinterfaces, link state) |
@@ -37,6 +39,26 @@ Every deploy (`deploy_topology`, or `create_topology` with `deploy: true`) retur
 - each link interface and the neighbour interface it connects to, e.g. `eth2 -> r3 Ethernet1`.
 
 Run the commands on the lab host, after `ssh <user>@<host>`. `list_nodes` returns the same details at any time.
+
+## Lab drawings
+
+`draw_topology` draws a lab and returns a link such as `http://localhost:8930/ring4`. The page has four tabs; the address bar names the open one (`#devices`), so a link or a reload keeps it:
+
+- **Overview**: node, cable and address counts, progress on the action items, and the topology drawing, with layer 3 at the top: routers above switches above hosts. Each cable carries the port name at both ends (cEOS ports in EOS's short form, `Et1` for `Ethernet1`), and on a deployed lab a node that is not running is grey. Click the drawing to open it on its own and zoom.
+- **Action items**, when Claude has set some with `set_action_items`: the brief, then numbered phases of steps to tick off, each with the checks that show it worked. Ticks are kept in your browser (localStorage) only; a finished phase folds away. Action items live apart from the drawing (`LAB_DOJO_WEB_DIR/tasks/`), so drawing again keeps them; they go when the lab's definition is deleted.
+- **Devices**: a card per node with its kind, state, management IP and CLI command (with a copy button), and every interface with its IP addresses, its state and what it connects to. A filter box matches names, addresses and neighbours. Addresses are read from each running node when the lab is drawn (`show interface` on routers, `ip -j addr` on hosts), so loopbacks, dummy interfaces and addresses you added yourself all appear. A stopped node, or one that does not answer, shows the addresses the lab was built with.
+- **Cabling**: every cable, with the addresses and subnets the lab was built with.
+
+It is the lab as of that call. Ask Claude to draw again after you deploy, destroy or rebuild the lab, or after you change addresses; an open page reloads by itself. While an exercise or an injected fault is active, the page does not read the nodes: it shows container state and the addresses the lab was built with, so it gives nothing away about the fault.
+
+Two parts are involved:
+
+- **Drawbridge draws.** The server sends the lab's node names, node kinds and port names to the Drawbridge service (`LAB_DOJO_DRAWBRIDGE_URL`) as Graphviz DOT and gets the drawing back as SVG. Addresses, management IPs and configuration are not sent. It happens only when a drawing is asked for.
+- **Your machine serves the page.** The lab-dojo server starts a small web server on first use (`LAB_DOJO_WEB_HOST`, `LAB_DOJO_WEB_PORT`). Drawings are files under `LAB_DOJO_WEB_DIR`, so they survive a restart, and a second Claude session shares the first one's web server. The web server stops with the MCP server; `npm run web` runs it by itself, so the page stays up when Claude Code is closed.
+
+Containerlab's own topology viewers (the VS Code extension, the [web app](https://containerlab.app/install/web/)) draw each node with the icon in its `graph-icon` label, which the helper writes when it creates the lab: `server` for a Linux host, `switch` for a cEOS node in a `bare` lab, `spine` and `leaf` for the leaf-spine template, `router` for everything else. A position or icon you change in a viewer is kept in its own `<lab>.clab.yml.annotations.json` and wins over the label.
+
+By default the page is reachable from the machine that runs the lab-dojo server only. When you work on that machine from another one, either forward the port (`ssh -L 8930:localhost:8930 <user>@<machine>`) or set `LAB_DOJO_WEB_HOST` to an address of that machine that your own machine can reach, such as its VPN address. The page has no login, so prefer one address over `0.0.0.0`.
 
 ## Hosts and extra images
 
@@ -149,3 +171,8 @@ You, the human, are the learner. Claude reads the `tutor_only` sections and shou
 | `CONTAINERLAB_SSH_TARGET` | `<user>@<host>` of the lab host. Required. |
 | `CONTAINERLAB_REMOTE_HELPER` | Path of the helper on the lab host. Default `/usr/local/libexec/clab-mcp-remote`. |
 | `CONTAINERLAB_SSH_CONTROL_PATH` | Where SSH keeps its shared connection. Default `~/.ssh/cm-clab-mcp-*`. Not used on Windows, which has no connection sharing. |
+| `LAB_DOJO_WEB_HOST` | Address the drawing web server listens on. Default `127.0.0.1` (this machine only). |
+| `LAB_DOJO_WEB_PORT` | Its port. Default `8930`. |
+| `LAB_DOJO_WEB_DIR` | Where drawings are kept. Default `~/.cache/lab-dojo/drawings`. |
+| `LAB_DOJO_CLAB_WEB_URL` | Address of a [Containerlab web app](https://containerlab.app/install/web/), such as `https://100.64.0.1:3001`. When set, each lab page has an "Open in Containerlab" button. Unset by default. |
+| `LAB_DOJO_DRAWBRIDGE_URL` | The Drawbridge MCP endpoint that draws. Default `https://drawbridge.fortiknight.com/mcp`. |
