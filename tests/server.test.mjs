@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  buildTopology, cliCommand, describeTopology, helperSpec, linkInterfaces, renderStartupConfig,
+  buildTopology, cliCommand, describeTopology, helperSpec, linkInterfaces, NODE_ICONS, nodeIcon, renderStartupConfig,
 } from "../server/src/topology.mjs";
 import { designChecks, formatChecklist } from "../server/src/health.mjs";
 import { planFault, rng } from "../server/src/faults.mjs";
@@ -183,6 +183,8 @@ test("a host is a Linux machine, not a router", () => {
   // What reaches the lab host's helper, and how a person opens each node.
   assert.match(helperSpec(t), /^node host1 host$/m);
   assert.match(helperSpec(t), /^node web1 host web$/m);
+  assert.match(helperSpec(t), /^icon host1 server$/m);
+  assert.match(helperSpec(t), /^icon r1 router$/m);
   assert.match(cliCommand(t, host1), / bash$/);
   assert.match(cliCommand(t, web1), / sh$/);
 
@@ -247,4 +249,19 @@ test("the checklist marks each check like a test case, grouped by kind", () => {
   // Hard leaves the fault's own checks out of the briefing, and says so.
   assert.match(formatChecklist(checks, { results: false, hidden: 2 }), /\n\n\+ 2 more checks about the fault, shown when you validate$/);
   assert.doesNotMatch(formatChecklist(checks, { results: false }), /more check/);
+});
+
+test("each node gets a viewer icon by what it is, and the helper accepts exactly those icons", () => {
+  const icons = (topology) => Object.fromEntries(topology.nodes.map((n) => [n.name, nodeIcon(topology, n)]));
+  assert.deepEqual(icons(buildTopology({ name: "ls", template: "leaf-spine", spines: 1, leaves: 2 })), { spine1: "spine", leaf1: "leaf", leaf2: "leaf" });
+  const l2 = buildTopology({ name: "l2", routing: "bare", nodes: [{ name: "sw1", kind: "ceos" }, { name: "pc1", kind: "host" }], links: [{ a: "sw1", b: "pc1" }] });
+  assert.deepEqual(icons(l2), { sw1: "switch", pc1: "server" });
+  // A routed cEOS node, and a custom node that happens to be named like a leaf, are routers.
+  const routed = buildTopology({ name: "rt", nodes: [{ name: "leaf1", kind: "frr" }, { name: "r2", kind: "ceos" }], links: [{ a: "leaf1", b: "r2" }] });
+  assert.deepEqual(icons(routed), { leaf1: "router", r2: "router" });
+  assert.match(helperSpec(l2), /^icon sw1 switch\nicon pc1 server$/m);
+
+  // The helper's allowlist must match NODE_ICONS, or a lab would be refused at create time.
+  const helper = readFileSync(new URL("../remote/clab-mcp-remote", import.meta.url), "utf8");
+  assert.ok(helper.includes(`^(${NODE_ICONS.join("|")})$`), "the helper's icon allowlist matches NODE_ICONS");
 });

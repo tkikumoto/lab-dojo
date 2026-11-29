@@ -15,7 +15,7 @@ export LC_ALL=C
 
 # Raise this whenever an action or its output changes. The MCP server compares
 # it with its own number, so an install that was not rerun is noticed.
-HELPER_VERSION=8
+HELPER_VERSION=9
 # Lab definitions live in the folder install-remote.sh recorded (default
 # ~/labs). The file is root-owned, so neither the server nor a lab can move it.
 LABS_DIR_FILE=/etc/containerlab-mcp/labs-dir
@@ -357,7 +357,7 @@ list_labs() {
 create_lab() {
   valid_lab_name "${1:-}" || die 'invalid lab name'
   local lab=$1 dir="$LABS/$1" tmp verb a b c d extra node count ceos=0 ceos_img='' spec
-  local -A kinds=() used=() images=()
+  local -A kinds=() used=() images=() icons=()
   local -a order=() links=()
   [[ -d $LABS ]] || die "$LABS is missing; run install-remote.sh"
   [[ ! -e $dir ]] || die "lab $lab already exists"
@@ -378,6 +378,13 @@ create_lab() {
         kinds[$a]=$b
         order+=("$a")
         [[ $b != ceos ]] || ceos=$((ceos + 1))
+        ;;
+      icon)
+        # How Containerlab's topology viewers draw the node (the graph-icon label).
+        [[ -n ${kinds[$a]:-} ]] || die 'icon references an unknown node'
+        [[ -z ${icons[$a]:-} ]] || die "duplicate icon for node: $a"
+        [[ $b =~ ^(router|switch|leaf|spine|server)$ && -z ${c:-} ]] || die 'malformed icon line'
+        icons[$a]=$b
         ;;
       link)
         [[ -n ${kinds[$a]:-} && -n ${kinds[$c]:-} ]] || die 'link references an unknown node'
@@ -427,6 +434,9 @@ create_lab() {
         printf '      startup-config: configs/%s/startup.partial.cfg\n' "$node"
       else
         printf '    %s:\n      kind: linux\n      image: %s\n' "$node" "${images[$node]}"
+      fi
+      if [[ -n ${icons[$node]:-} ]]; then
+        printf '      labels:\n        graph-icon: %s\n' "${icons[$node]}"
       fi
     done
     if ((${#links[@]})); then

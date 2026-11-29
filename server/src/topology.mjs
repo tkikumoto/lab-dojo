@@ -38,6 +38,24 @@ export function isRouter(node) {
   return node.kind !== "host";
 }
 
+/** Icons the helper accepts for Containerlab's topology viewers (the `graph-icon` label). */
+export const NODE_ICONS = ["router", "switch", "leaf", "spine", "server"];
+
+/**
+ * How Containerlab's topology viewers draw a node: hosts as servers, a bare
+ * cEOS node as a switch (its link ports are switchports), the leaf-spine
+ * template's nodes as leaves and spines, anything else as a router.
+ */
+export function nodeIcon(topology, node) {
+  if (node.kind === "host") return "server";
+  if (node.kind === "ceos" && isBare(topology)) return "switch";
+  if (topology.template === "leaf-spine") {
+    if (/^spine\d+$/.test(node.name)) return "spine";
+    if (/^leaf\d+$/.test(node.name)) return "leaf";
+  }
+  return "router";
+}
+
 /** Links with a router on both ends: the only ones routing, adjacencies and faults apply to. */
 export function routerLinks(topology) {
   return topology.links.filter((l) => isRouter(nodeByName(topology, l.a.node)) && isRouter(nodeByName(topology, l.b.node)));
@@ -222,6 +240,7 @@ export function buildTopology(input) {
 export function helperSpec(topology) {
   return [
     ...topology.nodes.map((n) => `node ${n.name} ${n.kind}${n.image ? ` ${n.image}` : ""}`),
+    ...topology.nodes.map((n) => `icon ${n.name} ${nodeIcon(topology, n)}`),
     ...topology.links.map((l) => `link ${l.a.node} ${l.a.interface} ${l.b.node} ${l.b.interface}`),
   ].join("\n") + "\n";
 }

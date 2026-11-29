@@ -14,6 +14,13 @@ The helper on the lab host is the trust boundary. It re-validates every request,
 
 Tool annotations mark read-only tools (`readOnlyHint`) and destructive ones (`destroy_topology`, `reset_exercise`). You can auto-approve the read-only tools and keep prompts for the rest.
 
+## Lab drawings
+
+`draw_topology` is the one tool that reaches beyond the lab host, in two ways:
+
+- **It calls the Drawbridge service.** The request carries the lab's node names, node kinds and port names, and nothing else: no addresses, no configuration, no credentials. The tool is marked `openWorldHint`, and Claude is told to call it only when a drawing is asked for. What comes back is used as an image only: it must be an SVG, it is shown through `<img>`, and it is served with a content security policy that allows no script, so a drawing cannot run code in your browser.
+- **It opens a port on your machine.** The web server answers `GET` only and serves nothing but drawings saved by the tool: a request never reaches the lab host, and a lab name is checked against the same pattern as everywhere else, so a path cannot leave the drawings folder. It listens on `127.0.0.1` unless you set `LAB_DOJO_WEB_HOST`. The page has no login and shows management IPs, CLI commands, every interface address the nodes reported when the lab was drawn, and the learner's action items. While an exercise or injected fault is active the nodes are not read, so the page cannot give a fault away. Text in action items is escaped, with only `code` and bold allowed. So when you open it up, bind it to one address you trust (a VPN address), not to every interface.
+
 ## A key that can only run the helper
 
 The helper limits what lab-dojo's *tools* can do. The SSH key behind them is a separate question: if it is your own key, it opens a full shell on the lab host, and anything that can use it gets that shell, including Claude's own Bash tool. A non-sudo account does not fix this: lab-dojo needs Docker, and the `docker` group is root on the lab host.

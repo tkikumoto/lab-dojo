@@ -114,6 +114,7 @@ Not solved yet: 2/3
 
 - After a lab starts, Claude shows a table with each node's management IP and the command that opens its CLI on the lab host, e.g. `docker exec -it clab-ring4-r1 vtysh` (FRR) or `docker exec -it clab-ring4-r3 Cli` (cEOS). cEOS also accepts SSH with `admin` / `admin`.
 - Configuration changes are not saved. Resetting an exercise or redeploying a lab returns the routers to their starting configuration.
+- Ask Claude to "draw the lab" and it gives you a link to a page with the topology drawing, each node's state and CLI command, and the cabling. The drawing is made by the [Drawbridge](docs/reference.md#lab-drawings) service and the page is served from your own machine.
 - Limits: 16 nodes and 6 cEOS per lab, 8 cEOS running at once, 6 labs defined.
 - Claude asks before it destroys a lab.
 

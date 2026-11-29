@@ -69,6 +69,25 @@ export async function getInterfaces(lab, node) {
     });
 }
 
+/** A host's interfaces in the same shape, from `ip -j addr` (the helper echoes the command first). */
+export function parseHostInterfaces(output) {
+  const start = output.indexOf("[");
+  const data = start < 0 ? [] : JSON.parse(output.slice(start));
+  return data
+    .filter((i) => i.ifname !== "lo" && !MGMT_INTERFACES.has(i.ifname))
+    .map((i) => ({
+      name: i.ifname,
+      admin: (i.flags ?? []).includes("UP") ? "up" : "down",
+      oper: i.operstate === "UP" ? "up" : "down",
+      mtu: i.mtu,
+      addresses: (i.addr_info ?? []).filter((a) => a.scope === "global").map((a) => `${a.local}/${a.prefixlen}`),
+    }));
+}
+
+export async function getHostInterfaces(lab, node) {
+  return parseHostInterfaces(await remote("host-net", [lab, node.name], { input: "ip -j addr" }));
+}
+
 // ---------------------------------------------------------------------- routes
 
 function normaliseProtocol(type) {

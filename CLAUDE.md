@@ -13,7 +13,7 @@ npm run check            # node --check on every module, bash -n on remote scrip
 node --test --test-name-pattern="checklist" tests/server.test.mjs   # one test
 ```
 
-- `tests/server.test.mjs` is pure logic and never touches a lab host.
+- `tests/server.test.mjs` is pure logic and never touches a lab host. `tests/drawing.test.mjs` adds a web server on loopback; it never calls Drawbridge.
 - `tests/check-line.sh` (run by `tests/check-line.test.mjs`) tests the helper's config-line filter and needs bash 4+. macOS ships bash 3.2, so there it reruns itself on the lab host over SSH and fails unless `CONTAINERLAB_SSH_TARGET` is set, e.g. `CONTAINERLAB_SSH_TARGET=<user>@<host> npm test`. The lab host must see this folder at the same path (OrbStack does). It is skipped on Windows. It needs a shell over SSH, so use your own key, not a restricted lab-dojo key.
 - After changing server code, the MCP client must reconnect (`/mcp` in Claude Code) to load it.
 
@@ -34,6 +34,7 @@ Server modules, in the order a request flows:
 - `faults.mjs` holds the `FAULTS` catalogue. Each fault has family, difficulty, `applies`/`candidates`/`resolve`, `actions` (ops such as `configure`, `link-state`, `link-mtu`, `netem` run by `runActions`), optional extra `checks`, hints and a ticket.
 - `exercises.mjs` runs tutor mode: pick and inject faults, build the learner briefing (how much is shown depends on difficulty), validate, hint, reset. Anything under `tutor_only` must stay hidden from the learner.
 - `setup.mjs` backs `check_setup`: it parses the helper's `doctor` facts and returns ordered checks, each failure with a `fix` command for the user to run.
+- `drawing.mjs` backs `draw_topology`, the one tool that does not go through the helper only: it turns the topology into Graphviz DOT (`topologyDot`, pure and tested), has the Drawbridge service draw it (an HTTP MCP call; names and ports only, never addresses), saves the result as a file under `LAB_DOJO_WEB_DIR`, and serves saved drawings from a GET-only web server on this machine (`LAB_DOJO_WEB_HOST`, default loopback). `page.mjs` renders the page (tabs: overview, action items, devices, cabling; pure and tested). Interface addresses on it are read from the nodes at draw time, except while an exercise or injected fault is active, when the page shows the as-built plan so it never reveals a fault. Action items from `set_action_items` are stored apart from the drawing under `LAB_DOJO_WEB_DIR/tasks/`. `web.mjs` (`npm run web`) runs that web server by itself.
 
 On the lab host:
 - `remote/install-remote.sh` (run by the user) installs Docker when it is missing (Docker's get.docker.com script) and adds the account to the `docker` group, then installs the helper, `clab-mcp-admin` and `clab-mcp-ssh`, builds the FRR and host images, and pulls the Containerlab image when `clab` is not installed. Its optional argument is the lab folder (default `~/labs`; `init` asks for it). It records the folder in the root-owned `/etc/containerlab-mcp/labs-dir`, which the helper reads and checks with `LABS_DIR_RE`, and moves existing labs when the folder changes. It reads the image tags `FRR_IMAGE`, `HOST_IMAGE` and `CLAB_IMAGE` from `clab-mcp-remote`, so the helper is the one place to change them.

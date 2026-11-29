@@ -3,7 +3,7 @@
 import { remote, RemoteRefusal, sshTarget } from "./remote.mjs";
 
 /** Must equal HELPER_VERSION in remote/clab-mcp-remote. */
-export const HELPER_VERSION = 8;
+export const HELPER_VERSION = 9;
 
 // `folder` (optional) is where labs live on the lab host; the install moves existing labs there.
 const installSteps = (target, folder) => [
