@@ -265,3 +265,36 @@ test("each node gets a viewer icon by what it is, and the helper accepts exactly
   const helper = readFileSync(new URL("../remote/clab-mcp-remote", import.meta.url), "utf8");
   assert.ok(helper.includes(`^(${NODE_ICONS.join("|")})$`), "the helper's icon allowlist matches NODE_ICONS");
 });
+
+test("layout: pairs side by side in layers, hosts centred on their pair", async () => {
+  const { layoutTopology, layoutSpec } = await import("../server/src/layout.mjs");
+  const sw = ["a-1", "a-2", "b-1", "b-2"];
+  const t = buildTopology({
+    name: "pairs", kind: "ceos", routing: "bare",
+    nodes: [...sw.map((name) => ({ name })), { name: "h1", kind: "host" }, { name: "h2", kind: "host" }],
+    links: [
+      { a: "a-1", b: "a-2" }, { a: "b-1", b: "b-2" }, { a: "a-1", b: "b-1" }, { a: "a-2", b: "b-2" },
+      { a: "h1", b: "a-1" }, { a: "h1", b: "a-2" }, { a: "h2", b: "b-1" }, { a: "h2", b: "b-2" },
+    ],
+  });
+  const p = Object.fromEntries(layoutTopology(t).map((n) => [n.name, n]));
+  assert.equal(p["a-1"].y, p["a-2"].y);
+  assert.ok(p["a-1"].x < p["a-2"].x);
+  assert.equal(p["b-1"].x, p["a-1"].x);
+  assert.ok(p["b-1"].y > p["a-1"].y);
+  assert.equal(p.h1.x, (p["a-1"].x + p["a-2"].x) / 2);
+  assert.ok(p.h1.y < p["a-1"].y, "top pair: host above");
+  assert.ok(p.h2.y > p["b-1"].y, "last pair: host below");
+  assert.equal(p.h1.icon, "server");
+  assert.equal(p["a-1"].icon, "switch");
+  for (const n of Object.values(p)) assert.ok(Number.isInteger(n.x) && n.x >= 0 && Number.isInteger(n.y) && n.y >= 0);
+  assert.match(layoutSpec(t), /^pos a-1 \d+ \d+ switch$/m);
+});
+
+test("layout: every template node gets a distinct position", async () => {
+  const { layoutTopology } = await import("../server/src/layout.mjs");
+  for (const template of ["line", "ring", "full-mesh", "star", "leaf-spine"]) {
+    const placed = layoutTopology(buildTopology({ name: "t", template, size: 5 }));
+    assert.equal(new Set(placed.map((n) => `${n.x},${n.y}`)).size, placed.length, template);
+  }
+});

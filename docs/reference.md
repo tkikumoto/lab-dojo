@@ -9,7 +9,7 @@ Details behind the [README](../README.md): the tools, how labs are built, and ho
 | Setup | `check_setup` | Is the lab host ready, which images are present, and the command to run for anything missing |
 | 1 Lab | `list_labs` | Lab definitions and running container counts |
 | | `create_topology` | Template (`line`, `ring`, `full-mesh`, `star`, `leaf-spine`) or explicit nodes/links; routing `ospf`, `ebgp`, `ibgp-ospf`, `none` (addresses only) or `bare` (cabling only); node kinds `frr`, `ceos` and `host`, mixed freely |
-| | `deploy_topology` | Deploy and wait until every router has loaded its config; returns the access details below |
+| | `deploy_topology` | Deploy and wait until every router has loaded its config; arranges the Containerlab graph view and draws the lab page; returns the access details below |
 | | `destroy_topology` | Remove containers; optionally delete the definition (confirm first) |
 | | `get_topology` | Design view: addressing, links, BGP sessions, node state |
 | | `list_nodes` | Container state, management IP, CLI command, loopback, and each link interface with the neighbour interface it faces |
@@ -53,10 +53,12 @@ It is the lab as of that call. Ask Claude to draw again after you deploy, destro
 
 Two parts are involved:
 
-- **Drawbridge draws.** The server sends the lab's node names, node kinds and port names to the Drawbridge service (`LAB_DOJO_DRAWBRIDGE_URL`) as Graphviz DOT and gets the drawing back as SVG. Addresses, management IPs and configuration are not sent. It happens only when a drawing is asked for.
+- **Drawbridge draws.** The server sends the lab's node names, node kinds and port names to the Drawbridge service (`LAB_DOJO_DRAWBRIDGE_URL`) as Graphviz DOT and gets the drawing back as SVG. Addresses, management IPs and configuration are not sent. It happens when a drawing is asked for, and on its own after every deploy (`deploy_topology`, or `create_topology` with `deploy: true`) and every new exercise (`create_exercise`), whose results carry the page link as `drawing.page`. Set `LAB_DOJO_AUTO_DRAW=0` to draw only when asked. A failed drawing never fails the deploy.
 - **Your machine serves the page.** The lab-dojo server starts a small web server on first use (`LAB_DOJO_WEB_HOST`, `LAB_DOJO_WEB_PORT`). Drawings are files under `LAB_DOJO_WEB_DIR`, so they survive a restart, and a second Claude session shares the first one's web server. The web server stops with the MCP server; `npm run web` runs it by itself, so the page stays up when Claude Code is closed.
 
 Containerlab's own topology viewers (the VS Code extension, the [web app](https://containerlab.app/install/web/)) draw each node with the icon in its `graph-icon` label, which the helper writes when it creates the lab: `server` for a Linux host, `switch` for a cEOS node in a `bare` lab, `spine` and `leaf` for the leaf-spine template, `router` for everything else. A position or icon you change in a viewer is kept in its own `<lab>.clab.yml.annotations.json` and wins over the label.
+
+lab-dojo writes that file itself when it creates a lab and again on every deploy, so the viewer opens on a tidy layout: layers from top to bottom by distance from the first node, two connected nodes named `<stem>-1`/`<stem>-2` (or `-a`/`-b`) side by side as a pair, and each host centred on the pair it is dual-homed to (above it, or below the last layer) or beside the one node it connects to. Templates have their own shapes: a row for `line`, a circle for `ring` and `full-mesh`, a hub for `star`, spines above leaves for `leaf-spine`. The helper renders the file from node names and whole-number positions only (`put-layout`) and keeps the previous one as `.annotations.json.bak`. To keep a layout you arranged by hand, deploy with `keep_layout: true`; reopen the lab in the viewer to see a new layout.
 
 By default the page is reachable from the machine that runs the lab-dojo server only. When you work on that machine from another one, either forward the port (`ssh -L 8930:localhost:8930 <user>@<machine>`) or set `LAB_DOJO_WEB_HOST` to an address of that machine that your own machine can reach, such as its VPN address. The page has no login, so prefer one address over `0.0.0.0`.
 
@@ -175,4 +177,5 @@ You, the human, are the learner. Claude reads the `tutor_only` sections and shou
 | `LAB_DOJO_WEB_PORT` | Its port. Default `8930`. |
 | `LAB_DOJO_WEB_DIR` | Where drawings are kept. Default `~/.cache/lab-dojo/drawings`. |
 | `LAB_DOJO_CLAB_WEB_URL` | Address of a [Containerlab web app](https://containerlab.app/install/web/), such as `https://100.64.0.1:3001`. When set, each lab page has an "Open in Containerlab" button. Unset by default. |
+| `LAB_DOJO_AUTO_DRAW` | `0` stops the drawing after each deploy and new exercise; `draw_topology` still draws when asked. Default on. |
 | `LAB_DOJO_DRAWBRIDGE_URL` | The Drawbridge MCP endpoint that draws. Default `https://drawbridge.fortiknight.com/mcp`. |
