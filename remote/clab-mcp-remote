@@ -15,7 +15,7 @@ export LC_ALL=C
 
 # Raise this whenever an action or its output changes. The MCP server compares
 # it with its own number, so an install that was not rerun is noticed.
-HELPER_VERSION=9
+HELPER_VERSION=10
 # Lab definitions live in the folder install-remote.sh recorded (default
 # ~/labs). The file is root-owned, so neither the server nor a lab can move it.
 LABS_DIR_FILE=/etc/containerlab-mcp/labs-dir
@@ -574,6 +574,38 @@ meta_put() {
   printf 'ok\n'
 }
 
+# Node positions for Containerlab's graph view (TopoViewer), from lines
+# `pos <node> <x> <y> <icon>`. The JSON is rendered here, never taken from the
+# server. The previous file is kept as .bak, so a hand-made layout can be restored.
+put_layout() {
+  require_lab "${1:-}"
+  local input verb node x y icon extra out="$LAB_DIR/$LAB.clab.yml.annotations.json" sep=''
+  local -A seen=()
+  local -a entries=()
+  input=$(read_stdin "$MAX_SPEC_BYTES")
+  while read -r verb node x y icon extra; do
+    [[ -n ${verb:-} ]] || continue
+    [[ $verb == pos && -z ${extra:-} ]] || die 'malformed layout line'
+    valid_node_name "$node" && [[ -f $LAB_DIR/nodes/$node ]] || die "node $node is not part of lab $LAB"
+    [[ -z ${seen[$node]:-} ]] || die "duplicate node: $node"
+    seen[$node]=1
+    valid_uint "${x:-}" 0 20000 && valid_uint "${y:-}" 0 20000 || die 'invalid position'
+    [[ ${icon:-} =~ ^(router|switch|leaf|spine|server)$ ]] || die 'invalid icon'
+    entries+=("$(printf '{"id": "%s", "position": {"x": %d, "y": %d}, "icon": "%s"}' "$node" "$((10#$x))" "$((10#$y))" "$icon")")
+  done <<< "$input"
+  ((${#entries[@]} >= 1)) || die 'no positions given'
+  [[ ! -f $out ]] || cp -p -- "$out" "$out.bak"
+  {
+    printf '{\n  "freeTextAnnotations": [],\n  "freeShapeAnnotations": [],\n  "trafficRateAnnotations": [],\n'
+    printf '  "scriptButtonAnnotations": [],\n  "groupStyleAnnotations": [],\n  "networkNodeAnnotations": [],\n'
+    printf '  "nodeAnnotations": ['
+    for node in "${entries[@]}"; do printf '%s\n    %s' "$sep" "$node"; sep=','; done
+    printf '\n  ],\n  "edgeAnnotations": [],\n  "aliasEndpointAnnotations": []\n}\n'
+  } > "$out.tmp"
+  mv -- "$out.tmp" "$out"
+  printf 'wrote layout for %d nodes to %s\n' "${#entries[@]}" "$out"
+}
+
 # ------------------------------------------------------------- node actions
 
 ready() {
@@ -833,6 +865,7 @@ case "$action" in
   inspect) (($# == 1)) || die 'invalid arguments'; inspect_lab "$1" ;;
   meta-get) (($# == 2)) || die 'invalid arguments'; meta_get "$1" "$2" ;;
   meta-put) (($# == 2)) || die 'invalid arguments'; meta_put "$1" "$2" ;;
+  put-layout) (($# == 1)) || die 'invalid arguments'; put_layout "$1" ;;
   ready) (($# == 2)) || die 'invalid arguments'; ready "$1" "$2" ;;
   show) (($# == 4)) || die 'invalid arguments'; show "$1" "$2" "$3" "$4" ;;
   configure) (($# == 2)) || die 'invalid arguments'; configure "$1" "$2" ;;

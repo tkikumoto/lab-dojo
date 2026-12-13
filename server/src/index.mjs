@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { remote, sshTarget } from "./remote.mjs";
+import { remote, RemoteRefusal, sshTarget } from "./remote.mjs";
 import {
   buildTopology, cliCommand, describeAccess, describeTopology, helperSpec, isRouter, KINDS, linkInterfaces, nodeByName,
   renderStartupConfig, ROUTING_MODES, TEMPLATES, toEth,
@@ -20,6 +20,7 @@ import { checkSetup } from "./setup.mjs";
 import {
   drawbridgeUrl, drawLab, ensureWeb, forgetDrawing, forgetTasks, loadDrawing, normaliseTasks, resumeWeb, saveTasks,
 } from "./drawing.mjs";
+import { layoutSpec } from "./layout.mjs";
 
 const server = new McpServer(
   { name: "lab-dojo", version: "0.2.0" },
@@ -34,7 +35,8 @@ const server = new McpServer(
       "Ask for explicit confirmation before destroy_topology. You reach router CLIs only through these tools; shell access is not available to you by design. On host nodes, host_command runs allowlisted ip and ethtool commands (addresses, routes, bonds/LACP, VLAN subinterfaces, link state).",
       "FRR nodes create the Linux devices their configuration implies within a few seconds: a macvlan per `vrrp <vrid> ip|ipv6 <address>` line, 802.1Q subinterfaces named `<parent>.<vid>`, and `loopback<N>`/`dummy<N>` interfaces. So VRRP, router-on-a-stick and extra loopbacks need only FRR configuration. A link-local IPv6 VRRP address is not installed; use a global one. MPLS/LDP and GRE need kernel support the lab host may lack (an OrbStack VM has neither); say so if a lab using them fails.",
       "Whenever a lab is deployed, show the user the `access` section of the result as a table: every node's management IP, its cli command, and each link interface with the neighbour interface it connects to. list_nodes returns the same details later.",
-      "When the user asks to see, draw or diagram a lab, call draw_topology and give them the page link it returns; draw again after the lab is deployed, destroyed or rebuilt. It sends the lab's node and port names to the Drawbridge service, so call it only when a drawing is asked for.",
+      "deploy_topology, create_topology with deploy, and create_exercise draw the lab themselves (unless the user turned this off with LAB_DOJO_AUTO_DRAW=0): give the user the `drawing.page` link from their result. When the user asks to see, draw or diagram a lab, call draw_topology and give them the page link it returns; draw again after the lab is destroyed or rebuilt. Drawing sends the lab's node and port names to the Drawbridge service.",
+      "create_topology and deploy_topology also arrange the lab's nodes in Containerlab's graph view (TopoViewer): pairs such as sw-1/sw-2 side by side, layers top to bottom, hosts beside the nodes they connect to. A deploy replaces a layout the user arranged by hand (the old one is kept as .annotations.json.bak) unless keep_layout is true.",
       "When you give the learner a multi-step plan or action items for a lab, also publish them with set_action_items so they appear on the lab page with tick boxes; keep tutor_only out of them.",
     ].join(" "),
   },
@@ -88,7 +90,35 @@ async function waitReady(labName, topology, timeoutMs) {
   }
 }
 
-async function deployLab(labName, topology, { waitReady: wait = true, timeoutSeconds = 300 } = {}) {
+const autoDraw = process.env.LAB_DOJO_AUTO_DRAW !== "0";
+
+/** Arrange the nodes in Containerlab's graph view. Never fails the caller: a problem becomes a note. */
+async function writeLayout(labName, topology) {
+  try {
+    await remote("put-layout", [labName], { input: layoutSpec(topology) });
+    return { arranged: true, file: `${labName}.clab.yml.annotations.json`, note: "Reopen the lab in Containerlab's graph view to see the new layout." };
+  } catch (error) {
+    if (error instanceof RemoteRefusal && /invalid action/.test(error.message)) {
+      return { arranged: false, error: "the helper on the lab host is too old for layouts: call check_setup and give the user its install command" };
+    }
+    return { arranged: false, error: error.message };
+  }
+}
+
+/** Draw the lab for the web page after a deploy or a new exercise. Never fails the caller. */
+async function autoDrawLab(labName, topology) {
+  if (!autoDraw) return { skipped: "LAB_DOJO_AUTO_DRAW=0" };
+  try {
+    const status = await inspectLab(labName);
+    const drawn = await drawLab(topology, status, await readAddresses(labName, topology, status));
+    return { page: drawn.page, drawn_at: drawn.drawn_at, reachable_from: drawn.reachable_from };
+  } catch (error) {
+    return { error: `the drawing failed (${error.message}); the lab itself is fine. Retry with draw_topology.` };
+  }
+}
+
+async function deployLab(labName, topology, { waitReady: wait = true, timeoutSeconds = 300, keepLayout = false } = {}) {
+  const layout = keepLayout ? { arranged: false, kept: "keep_layout was set" } : await writeLayout(labName, topology);
   await remote("deploy", [labName], { timeout: 900_000 });
   await saveState(labName, emptyState());
   const result = { deployed: labName };
@@ -101,7 +131,9 @@ async function deployLab(labName, topology, { waitReady: wait = true, timeoutSec
   }
   const status = await inspectLab(labName).catch(() => ({}));
   result.access = describeAccess(topology, status, sshTarget);
-  result.show_user = "Show the user the `access` section as a table: node, management IP, cli command, and every interface with the neighbour interface it connects to.";
+  result.layout = layout;
+  result.drawing = await autoDrawLab(labName, topology);
+  result.show_user = "Show the user the `access` section as a table: node, management IP, cli command, and every interface with the neighbour interface it connects to. Give the user the `drawing.page` link.";
   return result;
 }
 
@@ -148,9 +180,9 @@ tool(
     extra_config: z.record(z.string(), z.array(z.string())).optional()
       .describe("Extra startup-config lines per node, appended at the top level of that node's config (vendor syntax)."),
     replace: z.boolean().optional().describe("Replace an existing, non-deployed lab definition with the same name."),
-    deploy: z.boolean().optional().describe("Also deploy it right away (default false). The result then includes the `access` section; always show it to the user."),
+    deploy: z.boolean().optional().describe("Also deploy it right away (default false). The result then includes the `access` section; always show it to the user, and the `drawing.page` link."),
   },
-  CHANGES_LAB,
+  CALLS_OUT,
   async (args) => {
     const topology = buildTopology(args);
     const existing = JSON.parse(await remote("list-labs")).find((l) => l.name === topology.name);
@@ -173,23 +205,27 @@ tool(
     }
     const result = { created: describeTopology(topology) };
     if (args.deploy) result.deployment = await deployLab(topology.name, topology);
-    else result.next_step = `deploy_topology with lab: "${topology.name}"`;
+    else {
+      result.layout = await writeLayout(topology.name, topology);
+      result.next_step = `deploy_topology with lab: "${topology.name}"`;
+    }
     return json(result);
   },
 );
 
 tool(
   "deploy_topology",
-  "Start a defined lab's containers and links, then wait until every router has loaded its startup configuration. FRR takes seconds; cEOS can take 1-3 minutes. The result's `access` section lists each node's management IP, CLI command and link interfaces; always show it to the user.",
+  "Start a defined lab's containers and links, then wait until every router has loaded its startup configuration. FRR takes seconds; cEOS can take 1-3 minutes. The result's `access` section lists each node's management IP, CLI command and link interfaces; always show it to the user. It also arranges the nodes in Containerlab's graph view (`layout`) and draws the lab for the web page (`drawing.page`: give the user this link; the drawing sends node and port names to Drawbridge).",
   {
     lab,
+    keep_layout: z.boolean().optional().describe("Keep the current Containerlab graph view layout instead of arranging the nodes again (default false)."),
     wait_ready: z.boolean().optional().describe("Wait for routers to finish booting (default true)."),
     timeout_seconds: z.number().int().min(10).max(900).optional().describe("Readiness wait limit (default 300)."),
   },
-  CHANGES_LAB,
-  async ({ lab: labName, wait_ready: wait, timeout_seconds: timeoutSeconds }) => {
+  CALLS_OUT,
+  async ({ lab: labName, wait_ready: wait, timeout_seconds: timeoutSeconds, keep_layout: keepLayout }) => {
     const { topology } = await context(labName);
-    return json(await deployLab(labName, topology, { waitReady: wait ?? true, timeoutSeconds: timeoutSeconds ?? 300 }));
+    return json(await deployLab(labName, topology, { waitReady: wait ?? true, timeoutSeconds: timeoutSeconds ?? 300, keepLayout: keepLayout ?? false }));
   },
 );
 
@@ -568,6 +604,7 @@ tool(
     "Start a troubleshooting exercise on a deployed, healthy lab (tutor mode: a human learner fixes it).",
     "Picks fault(s) by difficulty/focus (or uses fault_types), injects them, waits for symptoms, and returns a learner_briefing (show this) and tutor_only details (never reveal). Show `learner_briefing.checks_to_pass` exactly as given, in a code block.",
     "easy: 1 level-1 fault and all failing checks shown; medium: 1 level-2 fault, only end-to-end symptoms; hard: 2 faults, ticket text only. Takes up to ~1 minute.",
+    "It also redraws the lab for the web page (`drawing.page`: give the learner this link). The page shows the as-built addresses while the exercise is active, so it never reveals a fault.",
   ].join(" "),
   {
     lab,
@@ -576,11 +613,12 @@ tool(
     fault_types: z.array(z.enum(FAULT_TYPES)).max(3).optional().describe("Explicit fault types instead of a random choice; targets are still random."),
     seed: z.number().int().optional().describe("Random seed to reproduce an exercise."),
   },
-  CHANGES_LAB,
+  CALLS_OUT,
   async ({ lab: labName, ...opts }) => {
     const { topology } = await context(labName);
     const state = await loadState(labName);
-    return json(await createExercise(labName, topology, state, opts));
+    const exercise = await createExercise(labName, topology, state, opts);
+    return json({ ...exercise, drawing: await autoDrawLab(labName, topology) });
   },
 );
 
